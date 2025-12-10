@@ -3,10 +3,10 @@ from tkinter import messagebox, ttk
 import json
 import os
 from datetime import datetime, timedelta
-
 import matplotlib.pyplot as plt
 
 DATA_FILE = "weights.json"
+GOAL_FILE = "goal.json"
 
 # -------------------- Data Handling -------------------- #
 def load_data():
@@ -15,11 +15,9 @@ def load_data():
             return json.load(f)
     return {}
 
-
 def save_data(data):
     with open(DATA_FILE, "w") as f:
         json.dump(data, f, indent=4)
-
 
 def add_entry(weight):
     data = load_data()
@@ -27,30 +25,28 @@ def add_entry(weight):
     data[today] = weight
     save_data(data)
 
+def load_goal():
+    if os.path.exists(GOAL_FILE):
+        with open(GOAL_FILE, "r") as f:
+            return json.load(f).get("goal")
+    return None
 
-# ----------------------------------------------------------
-#   WEEK GROUPING (your required rule)
-# ----------------------------------------------------------
+def save_goal(goal):
+    with open(GOAL_FILE, "w") as f:
+        json.dump({"goal": goal}, f)
+
+# -------------------- Week Grouping -------------------- #
 def get_week_groups():
-    """
-    Returns list of (week_start_date, [weights]) following rules:
-    - First week begins on the FIRST RECORDED DATE (even if not Monday)
-    - First partial week ends on the next Sunday
-    - All following weeks are Monday–Sunday
-    """
     data = load_data()
     if not data:
         return []
 
-    # Sort entries by date
     entries = sorted(
         ((datetime.strptime(d, "%Y-%m-%d"), w) for d, w in data.items()),
         key=lambda x: x[0]
     )
 
     first_date = entries[0][0]
-
-    # First week is partial and ends on Sunday
     week_start = first_date
     first_week_end = week_start + timedelta(days=(6 - week_start.weekday()))
 
@@ -61,24 +57,16 @@ def get_week_groups():
 
     for date, weight in entries:
         if date > week_end:
-            # Save the finished week
             weeks.append((current_start, current_week_weights))
-
-            # Start new full week (Mon–Sun)
             current_start = week_end + timedelta(days=1)
             week_end = current_start + timedelta(days=6)
             current_week_weights = []
 
         current_week_weights.append(weight)
 
-    # Push last week
     weeks.append((current_start, current_week_weights))
     return weeks
 
-
-# ----------------------------------------------------------
-#   Weekly averages using unified rule
-# ----------------------------------------------------------
 def get_all_weekly_averages():
     weeks = get_week_groups()
     return {
@@ -86,23 +74,16 @@ def get_all_weekly_averages():
         for start, w in weeks
     }
 
-
-# Used for main window "this week / last week"
 def get_weekly_data():
     weeks = get_week_groups()
-
     if len(weeks) == 0:
         return [], []
     if len(weeks) == 1:
         return weeks[-1][1], []
-
-    # Last two completed weeks
     return weeks[-1][1], weeks[-2][1]
-
 
 def average(values):
     return sum(values) / len(values) if values else 0
-
 
 # -------------------- GUI Functions -------------------- #
 def submit_weight():
@@ -117,6 +98,29 @@ def submit_weight():
     update_display()
     messagebox.showinfo("Saved", "Today's weight has been recorded.")
 
+def set_goal():
+    try:
+        goal = float(goal_entry.get())
+    except ValueError:
+        messagebox.showerror("Invalid Goal", "Enter a valid goal number.")
+        return
+
+    save_goal(goal)
+    messagebox.showinfo("Goal Set", f"Goal set to {goal} kg")
+    update_display()
+
+def reset_data():
+    confirm = messagebox.askyesno(
+        "Reset All Data",
+        "⚠️ Are you sure you want to permanently delete ALL data?"
+    )
+    if confirm:
+        if os.path.exists(DATA_FILE):
+            os.remove(DATA_FILE)
+        if os.path.exists(GOAL_FILE):
+            os.remove(GOAL_FILE)
+        update_display()
+        messagebox.showinfo("Reset Complete", "All data has been deleted.")
 
 def update_display():
     data = load_data()
@@ -133,11 +137,43 @@ def update_display():
     label_avg_last.config(text=f"Last Week Avg: {avg_last:.2f} kg" if last_week else "Last Week Avg: N/A")
 
     if last_week and this_week:
-        sign = "↑" if diff > 0 else "↓" if diff < 0 else "→"
+        sign = "↑" if diff > 0 else "↓"
         label_diff.config(text=f"Change: {sign} {abs(diff):.2f} kg")
     else:
         label_diff.config(text="Change: N/A")
 
+    # ----- Goal Status -----
+    goal = load_goal()
+    if goal and data:
+        latest_weight = list(sorted(data.items()))[-1][1]
+        remaining = latest_weight - goal
+
+        if remaining > 0:
+            goal_label.config(
+                text=f"Goal: {goal} kg | {remaining:.2f} kg above"
+            )
+        elif remaining < 0:
+            goal_label.config(
+                text=f"Goal: {goal} kg | {abs(remaining):.2f} kg to go"
+            )
+        else:
+            goal_label.config(text="🎉 Goal Reached!")
+    else:
+        goal_label.config(text="Goal: Not Set")
+
+    # ----- Total Change Since Start -----
+    if len(data) >= 2:
+        sorted_weights = sorted(data.items())
+        start_weight = sorted_weights[0][1]
+        current_weight = sorted_weights[-1][1]
+        net = current_weight - start_weight
+
+        sign = "↑" if net > 0 else "↓"
+        label_since.config(
+            text=f"Since Start: {sign} {abs(net):.2f} kg"
+        )
+    else:
+        label_since.config(text="Since Start: N/A")
 
 # -------------------- Graph -------------------- #
 def show_graph():
@@ -148,25 +184,19 @@ def show_graph():
 
     dates = sorted(data.keys())
     weights = [data[d] for d in dates]
-
     x = list(range(1, len(weights) + 1))
 
     plt.figure(figsize=(8, 4))
     plt.plot(x, weights, marker="o")
-
-    plt.xlabel("Entry Number (Day Count)")
+    plt.xlabel("Entry Number")
     plt.ylabel("Weight (kg)")
     plt.title("Weight Over Time")
-
-    # Force all labels to appear
     ax = plt.gca()
     ax.set_xticks(x)
-    ax.set_xticklabels([str(n) for n in x], rotation=45)
-
+    ax.set_xticklabels([str(n) for n in x])
     plt.grid(True)
     plt.tight_layout()
     plt.show()
-
 
 # -------------------- Weekly Averages Table -------------------- #
 def show_weekly_table():
@@ -184,13 +214,8 @@ def show_weekly_table():
     tree.heading("avg", text="Average (kg)")
     tree.heading("diff", text="Change")
 
-    tree.column("week", width=140)
-    tree.column("avg", width=120)
-    tree.column("diff", width=120)
-
     tree.pack(fill="both", expand=True)
 
-    # Build rows
     for i, (start_date, weights) in enumerate(weeks):
         avg = sum(weights) / len(weights)
         week_str = start_date.strftime("%Y-%m-%d")
@@ -200,74 +225,136 @@ def show_weekly_table():
         else:
             prev_avg = sum(weeks[i-1][1]) / len(weeks[i-1][1])
             diff = avg - prev_avg
-            sign = "↑" if diff > 0 else "↓" if diff < 0 else "→"
+            sign = "↑" if diff > 0 else "↓"
             diff_str = f"{sign} {abs(diff):.2f}"
 
         tree.insert("", tk.END, values=(week_str, f"{avg:.2f}", diff_str))
 
-
 # -------------------- GUI Setup -------------------- #
-
-BG      = "#121212"
-FG      = "#FFFFFF"
-ENTRYBG = "#1E1E1E"
-BTNBG   = "#1DB954"
-BTNFG   = "#000000"
-BOXBG   = "#1A1A1A"
+BG = "#0F172A"        # Dark navy
+CARD = "#1E293B"      # Card background
+FG = "#E5E7EB"        # Soft white text
+ENTRYBG = "#0F172A"
+ACCENT = "#22C55E"    # Green
+DANGER = "#EF4444"    # Red
+SECONDARY = "#38BDF8" # Blue
+BOXBG = "#020617"
 
 root = tk.Tk()
 root.title("Weight Tracker")
-root.geometry("380x550")
+root.geometry("420x620")
 root.resizable(False, False)
 root.configure(bg=BG)
 
-frame = tk.Frame(root, padx=10, pady=10, bg=BG)
-frame.pack(fill="both", expand=True)
+# ---------------- Main Card ----------------
+card = tk.Frame(root, bg=CARD, padx=20, pady=20)
+card.pack(padx=16, pady=16, fill="both", expand=True)
 
-tk.Label(frame, text="Enter today's weight (kg):",
-         font=("Arial", 12), bg=BG, fg=FG).pack(pady=5)
+# ---------------- Title ----------------
+tk.Label(
+    card, text="WEIGHT TRACKER",
+    font=("Segoe UI", 18, "bold"),
+    bg=CARD, fg=ACCENT
+).pack(pady=(0, 12))
 
-entry_weight = tk.Entry(frame, font=("Arial", 12),
-                         bg=ENTRYBG, fg=FG,
-                         insertbackground=FG)
-entry_weight.pack(pady=5)
+# ---------------- Input Section ----------------
+tk.Label(card, text="Enter today's weight (kg)",
+         font=("Segoe UI", 11),
+         bg=CARD, fg=FG).pack(anchor="w")
 
-tk.Button(frame, text="Save Entry", command=submit_weight,
-          font=("Arial", 12),
-          bg=BTNBG, fg=BTNFG,
-          activebackground="#17a74a").pack(pady=5)
+entry_weight = tk.Entry(
+    card, font=("Segoe UI", 12),
+    bg=ENTRYBG, fg=FG,
+    insertbackground=FG,
+    relief="flat"
+)
+entry_weight.pack(fill="x", pady=(5, 10))
 
-tk.Button(frame, text="Show Weight Graph", command=show_graph,
-          font=("Arial", 12),
-          bg=BTNBG, fg=BTNFG).pack(pady=5)
+tk.Button(card, text="Save Entry", command=submit_weight,
+          font=("Segoe UI", 11, "bold"),
+          bg=ACCENT, fg="#000000",
+          relief="flat", height=1).pack(fill="x", pady=5)
 
-tk.Button(frame, text="Show Weekly Averages Table",
-          command=show_weekly_table,
-          font=("Arial", 12),
-          bg=BTNBG, fg=BTNFG).pack(pady=5)
+# ---------------- Secondary Buttons ----------------
+btn_frame = tk.Frame(card, bg=CARD)
+btn_frame.pack(fill="x", pady=8)
 
-tk.Label(frame, text="Past Entries:",
-         font=("Arial", 12, "bold"),
-         bg=BG, fg=FG).pack(pady=(10, 0))
+tk.Button(btn_frame, text="Graph", command=show_graph,
+          font=("Segoe UI", 10),
+          bg=SECONDARY, fg="#000000",
+          relief="flat").pack(side="left", expand=True, fill="x", padx=5)
 
-listbox = tk.Listbox(frame, width=40, height=10,
-                     font=("Consolas", 11),
-                     bg=BOXBG, fg=FG,
-                     selectbackground="#333333")
-listbox.pack(pady=5)
+tk.Button(btn_frame, text="Weekly Table", command=show_weekly_table,
+          font=("Segoe UI", 10),
+          bg=SECONDARY, fg="#000000",
+          relief="flat").pack(side="left", expand=True, fill="x", padx=5)
 
-label_avg_this = tk.Label(frame, text="This Week Avg: N/A",
-                          font=("Arial", 11), bg=BG, fg=FG)
-label_avg_this.pack(pady=2)
+# ---------------- Reset Button ----------------
+tk.Button(card, text="Reset All Data", command=reset_data,
+          font=("Segoe UI", 10, "bold"),
+          bg=DANGER, fg="white",
+          relief="flat").pack(fill="x", pady=(10, 12))
 
-label_avg_last = tk.Label(frame, text="Last Week Avg: N/A",
-                          font=("Arial", 11), bg=BG, fg=FG)
-label_avg_last.pack(pady=2)
+# ---------------- Goal Section ----------------
+tk.Label(card, text="Set Goal Weight (kg):",
+         font=("Segoe UI", 11),
+         bg=CARD, fg=FG).pack(anchor="w")
 
-label_diff = tk.Label(frame, text="Change: N/A",
-                      font=("Arial", 11, "bold"),
-                      bg=BG, fg=FG)
-label_diff.pack(pady=(5, 15))
+goal_entry = tk.Entry(
+    card, font=("Segoe UI", 12),
+    bg=ENTRYBG, fg=FG,
+    insertbackground=FG,
+    relief="flat"
+)
+goal_entry.pack(fill="x", pady=(5, 8))
+
+tk.Button(card, text="Set Goal", command=set_goal,
+          font=("Segoe UI", 11, "bold"),
+          bg=ACCENT, fg="#000000",
+          relief="flat").pack(fill="x", pady=4)
+
+goal_label = tk.Label(card, text="Goal: Not Set",
+                      font=("Segoe UI", 11, "bold"),
+                      bg=CARD, fg=FG)
+goal_label.pack(pady=(8, 14))
+
+# ---------------- Entries Box ----------------
+tk.Label(card, text="Past Entries",
+         font=("Segoe UI", 12, "bold"),
+         bg=CARD, fg=FG).pack(anchor="w")
+
+listbox = tk.Listbox(
+    card, height=8,
+    font=("Consolas", 11),
+    bg=BOXBG, fg=FG,
+    selectbackground="#334155",
+    relief="flat"
+)
+listbox.pack(fill="both", expand=True, pady=6)
+
+# ---------------- Stats Section ----------------
+stats_frame = tk.Frame(card, bg=CARD)
+stats_frame.pack(pady=10)
+
+label_avg_this = tk.Label(stats_frame, text="This Week Avg: N/A",
+                          font=("Segoe UI", 10),
+                          bg=CARD, fg=FG)
+label_avg_this.pack()
+
+label_avg_last = tk.Label(stats_frame, text="Last Week Avg: N/A",
+                          font=("Segoe UI", 10),
+                          bg=CARD, fg=FG)
+label_avg_last.pack()
+
+label_diff = tk.Label(stats_frame, text="Change: N/A",
+                      font=("Segoe UI", 11, "bold"),
+                      bg=CARD, fg=FG)
+label_diff.pack(pady=4)
+
+label_since = tk.Label(stats_frame, text="Since Start: N/A",
+                       font=("Segoe UI", 11, "bold"),
+                       bg=CARD, fg=FG)
+label_since.pack()
 
 update_display()
 root.mainloop()
